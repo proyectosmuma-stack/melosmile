@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { validateDateRange, isValidStatus } from '../src/lib/utils/reminders';
+import { computeAppointmentCadenceStages } from '../src/lib/reminders/cadence-plan';
 
 // Simulamos funciones puras para el test ya que la UI/API depende de la BD.
 // Esto cumple el requisito "Tests unitarios puros sin mocking de Supabase".
@@ -37,6 +38,61 @@ describe('Reminders Logic Validation', () => {
 
       expect(validateDateRange(yesterday, now)).toBe(false);
       expect(validateDateRange(inEightDays, now)).toBe(false);
+    });
+  });
+
+  describe('Cadence Fallback (<48h booking)', () => {
+    it('schedules confirmation at 13:00 Madrid one day before when booked early morning before appointment day', () => {
+      // Caso real 14 dic 01:13 Madrid para cita el 15 dic 16:00 Madrid (15:00Z)
+      const now = new Date('2026-12-14T00:13:00Z');
+      const appt = new Date('2026-12-15T15:00:00Z');
+      const stages = computeAppointmentCadenceStages({ appointmentDate: appt, now, isConfirmed: false });
+
+      expect(stages.map((s) => s.stage)).toEqual([1, 3]);
+      expect(stages[0].scheduledAt).toBe('2026-12-14T12:00:00.000Z'); // 14 dic 13:00 Madrid
+      expect(stages[1].scheduledAt).toBe('2026-12-15T12:00:00.000Z'); // 15 dic 13:00 Madrid
+    });
+
+    it('schedules immediate confirmation when booked after 13:00 Madrid the day before (within 09:00-20:30)', () => {
+      const now = new Date('2026-12-14T15:00:00Z'); // 16:00 Madrid
+      const appt = new Date('2026-12-15T15:00:00Z'); // 16:00 Madrid
+      const stages = computeAppointmentCadenceStages({ appointmentDate: appt, now, isConfirmed: false });
+
+      expect(stages.map((s) => s.stage)).toEqual([1, 3]);
+      expect(stages[0].scheduledAt).toBe('2026-12-14T15:00:00.000Z');
+    });
+
+    it('defers confirmation to 09:00 Madrid next morning when booked late at night (>20:30)', () => {
+      const now = new Date('2026-12-14T21:00:00Z'); // 22:00 Madrid
+      const appt = new Date('2026-12-15T15:00:00Z'); // 16:00 Madrid (sameDay = 13:00 Madrid)
+      const stages = computeAppointmentCadenceStages({ appointmentDate: appt, now, isConfirmed: false });
+
+      expect(stages.map((s) => s.stage)).toEqual([1, 3]);
+      expect(stages[0].scheduledAt).toBe('2026-12-15T08:00:00.000Z'); // 15 dic 09:00 Madrid
+    });
+
+    it('skips fallback if appointment is already confirmed', () => {
+      const now = new Date('2026-12-14T00:13:00Z');
+      const appt = new Date('2026-12-15T15:00:00Z');
+      const stages = computeAppointmentCadenceStages({ appointmentDate: appt, now, isConfirmed: true });
+
+      expect(stages.map((s) => s.stage)).toEqual([3]);
+    });
+
+    it('skips fallback if too close (<2h) to sameDay reminder', () => {
+      const now = new Date('2026-12-15T11:00:00Z'); // 12:00 Madrid, sameDay es 13:00 Madrid (1h)
+      const appt = new Date('2026-12-15T15:00:00Z');
+      const stages = computeAppointmentCadenceStages({ appointmentDate: appt, now, isConfirmed: false });
+
+      expect(stages.map((s) => s.stage)).toEqual([3]);
+    });
+
+    it('keeps standard 3-stage cadence when booked >7 days in advance', () => {
+      const now = new Date('2026-12-01T10:00:00Z');
+      const appt = new Date('2026-12-15T15:00:00Z');
+      const stages = computeAppointmentCadenceStages({ appointmentDate: appt, now, isConfirmed: false });
+
+      expect(stages.map((s) => s.stage)).toEqual([1, 2, 3]);
     });
   });
 });

@@ -1,39 +1,6 @@
 import { supabaseAdmin as supabase } from "@/lib/supabase/server";
-
-/**
- * Offset (ms) de Europe/Madrid para un instante dado (calcula DST de forma dinámica).
- */
-function getMadridOffsetMs(date: Date): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Europe/Madrid",
-    timeZoneName: "longOffset",
-    hour12: false,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).formatToParts(date);
-  const map: Record<string, string> = {};
-  for (const p of parts) map[p.type] = p.value;
-  const m = /GMT([+-])(\d{2}):(\d{2})/.exec(map.timeZoneName || "");
-  if (!m) return 0;
-  const sign = m[1] === "-" ? -1 : 1;
-  return sign * (parseInt(m[2], 10) * 3600 + parseInt(m[3], 10) * 60) * 1000;
-}
-
-/**
- * Devuelve el instante UTC correspondiente a las HH:00 de Europe/Madrid
- * del día (en Madrid) de `base` desplazado `dayShiftDays` días.
- */
-function madridHourDate(base: Date, hour: number, dayShiftDays = 0, minute = 0): Date {
-  const dayStr = base.toLocaleDateString("en-CA", { timeZone: "Europe/Madrid" }); // YYYY-MM-DD en Madrid
-  const [y, m, d] = dayStr.split("-").map(Number);
-  const utcDay = Date.UTC(y, m - 1, d) + dayShiftDays * 86_400_000;
-  const candidate = new Date(utcDay + hour * 3_600_000 + minute * 60_000); // tentativo UTC+0
-  return new Date(candidate.getTime() - getMadridOffsetMs(candidate));
-}
+import { computeAppointmentCadenceStages } from "./cadence-plan";
+export { computeAppointmentCadenceStages, type CadenceStagePlan } from "./cadence-plan";
 
 export interface CreateCadenceOptions {
   appointmentId: string;
@@ -48,99 +15,26 @@ export interface CreateCadenceOptions {
 }
 
 /**
- * Genera la cadencia automática de 3 recordatorios de cita:
+ * Genera la cadencia automática de recordatorios de cita:
  * 1) 1 semana antes (7 días antes a las 13:00): Recordatorio con link de confirmación
  * 2) 2 días antes (48 horas antes a las 13:00): Si confirmado -> recordatorio amistoso; si no confirmado -> link de confirmación
+ *    (Fallback: si la cita se crea con <48h y sin confirmar, programa confirmación 1 día antes a las 13:00 o en la siguiente ventana 09:00–20:30)
  * 3) El día de la cita (a las 13:00, o 1h antes si la cita es antes de las 13:00): Recordatorio de cortesía del mismo día
  */
 export async function createAutomaticAppointmentReminders(options: CreateCadenceOptions) {
   const {
     appointmentId,
     patientId,
-    patientName,
     appointmentDate,
-    reason = "Consulta Odontológica",
     isConfirmed = false,
     channels = ["whatsapp"],
   } = options;
 
-  const apptDateObj = new Date(appointmentDate);
-  const now = new Date();
-  const firstName = patientName ? patientName.split(" ")[0] : "Paciente";
-  const dateStr = apptDateObj.toLocaleDateString("es-ES", {
-    timeZone: "Europe/Madrid",
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
+  const stages = computeAppointmentCadenceStages({
+    appointmentDate,
+    now: new Date(),
+    isConfirmed,
   });
-  const timeStr = apptDateObj.toLocaleTimeString("es-ES", {
-    timeZone: "Europe/Madrid",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
-  const fullDateLabel = `${dateStr} a las ${timeStr}`;
-
-  const rawUrl = process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL || (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "https://agenda.melosmile.com");
-  const baseUrl = (rawUrl.includes("localhost") || rawUrl.includes("127.0.0.1")) ? "https://agenda.melosmile.com" : rawUrl;
-   const confirmUrl = `${baseUrl.replace(/\/$/, '')}/confirmar/${appointmentId}`;
-
-  const stages = [];
-
-  // Etapa 1: 1 semana antes (7 días antes a las 13:00, hora de Madrid)
-  const weekBefore = madridHourDate(apptDateObj, 13, -7);
-  if (weekBefore > now) {
-    stages.push({
-      stage: 1,
-      scheduledAt: weekBefore.toISOString(),
-      subject: `Recordatorio de tu cita en Melosmile — ${dateStr}`,
-      message: `[Mensaje dinámico que se generará al momento del envío]`,
-    });
-  }
-
-  // Etapa 2: 2 días antes (48 horas antes a las 13:00, hora de Madrid)
-  const twoDaysBefore = madridHourDate(apptDateObj, 13, -2);
-  if (twoDaysBefore > now) {
-    stages.push({
-      stage: 2,
-      scheduledAt: twoDaysBefore.toISOString(),
-      subject: `Tu cita en Melosmile es en 2 días`,
-      message: `[Mensaje dinámico que se generará al momento del envío]`,
-    });
-  }
-
-  // Etapa 3: El día de la cita a las 13:00 Madrid, o exactamente 1 hora antes si la cita es antes de las 13:00.
-  // Si ese aviso caería antes de las 09:00 Madrid, se adelanta a la noche anterior a las 19:30 Madrid.
-  const apptHourMadrid = Number(
-    apptDateObj
-      .toLocaleTimeString("en-GB", { timeZone: "Europe/Madrid", hour: "2-digit", minute: "2-digit" })
-      .slice(0, 2)
-  );
-
-  let sameDay: Date;
-  if (apptHourMadrid < 13) {
-    const oneHourBefore = new Date(apptDateObj.getTime() - 60 * 60 * 1000);
-    const reminderHourMadrid = Number(
-      oneHourBefore
-        .toLocaleTimeString("en-GB", { timeZone: "Europe/Madrid", hour: "2-digit", minute: "2-digit" })
-        .slice(0, 2)
-    );
-    sameDay = reminderHourMadrid < 9
-      ? madridHourDate(apptDateObj, 19, -1, 30)
-      : oneHourBefore;
-  } else {
-    sameDay = madridHourDate(apptDateObj, 13, 0);
-  }
-
-  if (sameDay > now && sameDay < apptDateObj) {
-    stages.push({
-      stage: 3,
-      scheduledAt: sameDay.toISOString(),
-      subject: `¡Hoy es tu cita en Melosmile! (${timeStr})`,
-      message: `[Mensaje dinámico que se generará al momento del envío]`,
-    });
-  }
 
   const created = [];
 
