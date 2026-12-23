@@ -623,43 +623,23 @@ export default function AppointmentDetailPage({ params }: { params: Promise<{ id
         combinedNotes += `\n[Seguimiento/Próxima cita: ${nextStepNotes}]`;
       }
 
-      // Automatic Background AI Analysis on Save
-      let currentAi = aiSuggestion;
-      if (nextStepNotes.trim() || notes.trim()) {
-        try {
-          const aiRes = await fetch("/api/ai/analyze-appointment", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              patientId: appt.patientId,
-              patientName: appt.patientName,
-              appointmentNotes: `${notes}\n${nextStepNotes}`.trim(),
-            }),
-          });
-          const aiData = await aiRes.json();
-          if (aiData.success && aiData.suggestion) {
-            currentAi = aiData.suggestion;
-            setAiSuggestion(aiData.suggestion);
-            setIsAiAnalyzed(true);
-          }
-        } catch (err) {
-          console.error("Error realizando análisis IA automático:", err);
-        }
-      }
-
-      if (currentAi) {
-        combinedNotes += `\n[CitaSugeridaIA: ${JSON.stringify(currentAi)}]`;
+      if (aiSuggestion) {
+        combinedNotes += `\n[CitaSugeridaIA: ${JSON.stringify(aiSuggestion)}]`;
         setIsAiAnalyzed(true);
       }
 
       const primaryTreatmentId = procedures[0]?.treatmentId || null;
 
-      await supabase.from("appointments").update({
+      const { error: apptErr } = await supabase.from("appointments").update({
         status: status as any,
         reason: primaryReason,
         notes: combinedNotes.trim(),
         ...(primaryTreatmentId ? { treatment_id: primaryTreatmentId } : {}),
       }).eq("id", appt.id);
+
+      if (apptErr) {
+        throw new Error(`Error guardando cita: ${apptErr.message}`);
+      }
 
       // Save/Update billing record
       const billingPayload = {
@@ -673,15 +653,23 @@ export default function AppointmentDetailPage({ params }: { params: Promise<{ id
       };
 
       if (appt.billingId) {
-        await (supabase as any).from("billing_records").update({
+        const { error: billingErr } = await (supabase as any).from("billing_records").update({
           custom_price: totals.totalPrice,
           applied_commission_rate: procedures[0]?.overrideCommission ?? 60,
           applied_lab_discount_rate: 50,
           calculated_total: totals.totalNeto,
           status: paymentStatus,
         }).eq("id", appt.billingId);
+
+        if (billingErr) {
+          throw new Error(`Error guardando facturación: ${billingErr.message}`);
+        }
       } else {
-        await (supabase as any).from("billing_records").insert(billingPayload);
+        const { error: billingErr } = await (supabase as any).from("billing_records").insert(billingPayload);
+
+        if (billingErr) {
+          throw new Error(`Error guardando facturación: ${billingErr.message}`);
+        }
       }
 
       // Trigger AI Next Step Analysis in Background
@@ -702,8 +690,9 @@ export default function AppointmentDetailPage({ params }: { params: Promise<{ id
 
       await fetchAppointment();
       alert("Ficha de cita guardada correctamente");
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error guardando cita:", err);
+      alert(`Error al guardar la ficha de la cita: ${err?.message || "Error desconocido"}`);
     } finally {
       setSaving(false);
     }
@@ -794,9 +783,9 @@ export default function AppointmentDetailPage({ params }: { params: Promise<{ id
           method: "POST",
           body: formData,
         });
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.error || `Error ${res.status} al subir archivo`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.success === false) {
+          throw new Error(data?.error || `Error ${res.status} al subir archivo`);
         }
       }
       await fetchAppointment();
@@ -1605,6 +1594,7 @@ export default function AppointmentDetailPage({ params }: { params: Promise<{ id
                     <option value="Pendiente">Pendiente de cobro</option>
                     <option value="Aconto">Aconto / Entrega parcial</option>
                     <option value="Pagado">Pagado Total</option>
+                    <option value="Aprobado">Aprobado / Pagado</option>
                     <option value="Facturado Odoo">Facturado Odoo</option>
                   </select>
                 </div>
@@ -1661,7 +1651,7 @@ export default function AppointmentDetailPage({ params }: { params: Promise<{ id
 
                 {/* Action Buttons */}
                 <div className="space-y-2 pt-2">
-                  {appt.billingId && (appt.paymentStatus === "Pagado" || appt.paymentStatus === "Facturado Odoo") ? (
+                  {appt.billingId && (appt.paymentStatus === "Pagado" || appt.paymentStatus === "Facturado Odoo" || appt.paymentStatus === "Aprobado") ? (
                     <span className="inline-flex items-center rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-bold text-emerald-400 border border-emerald-500/30 gap-1">
                       <Check className="h-3 w-3" /> {appt.paymentStatus === "Facturado Odoo" ? "Cita pagada y facturada" : "Cita ya pagada"}
                     </span>
@@ -1788,7 +1778,7 @@ export default function AppointmentDetailPage({ params }: { params: Promise<{ id
               defaultAppointmentId={appt.id}
               defaultAmount={totals.totalPrice}
               editingRecord={billingRecord as any}
-              paidAppointmentIds={appt.billingId && (appt.paymentStatus === "Pagado" || appt.paymentStatus === "Facturado Odoo") ? [appt.id] : []}
+              paidAppointmentIds={appt.billingId && (appt.paymentStatus === "Pagado" || appt.paymentStatus === "Facturado Odoo" || appt.paymentStatus === "Aprobado") ? [appt.id] : []}
               onSuccess={() => fetchAppointment()}
               patientDetails={{
                 id: appt.patientId,

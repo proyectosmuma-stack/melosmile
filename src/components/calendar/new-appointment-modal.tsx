@@ -280,13 +280,18 @@ export function NewAppointmentModalGlobal() {
         const numericPrice = parseFloat(price) || 0;
         const numericLabCost = parseFloat(labCost) || 0;
 
-        await (supabase as any).from("billing_records").insert({
+        const { error: billingErr } = await (supabase as any).from("billing_records").insert({
           appointment_id: newAppt.id,
-          billing_month: appointmentDate.substring(0, 7),
+          billing_month: appointmentDate.substring(0, 10),
           custom_price: numericPrice,
           calculated_total: numericPrice - numericLabCost,
           status: "Pendiente",
         });
+
+        if (billingErr) {
+          console.error("Error creando billing_record:", billingErr);
+          alert(`La cita se creó, pero hubo un error registrando la facturación inicial: ${billingErr.message}`);
+        }
 
         // Disparar cadencia de 3 recordatorios automáticos (1 sem, 2 días, día de la cita)
         fetch(`/api/appointments/${newAppt.id}/cadence`, {
