@@ -189,17 +189,21 @@ export function PhotoGallery({ patientId, appointments = [] }: Props) {
         formData.append("appointmentDate", aptDate);
         formData.append("documentType", "foto_clinica");
 
-        await fetch("/api/documents/upload", {
+        const res = await fetch("/api/documents/upload", {
           method: "POST",
           body: formData,
         });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data?.success === false) {
+          throw new Error(data?.error || `Error HTTP ${res.status} al subir ${file.name}`);
+        }
       }
       setUploadFiles([]);
       setSelectedApt("");
       fetchPage(0, false);
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      alert("Error subiendo imágenes");
+      alert(`Error subiendo imágenes: ${e?.message || "Error desconocido"}`);
     } finally {
       setIsUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";

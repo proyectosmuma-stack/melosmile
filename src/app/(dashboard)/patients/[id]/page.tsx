@@ -184,6 +184,7 @@ function DocumentDropZone({ patientId, onUpload }: { patientId: string; onUpload
   const handleFiles = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setUploading(true);
+    const errors: string[] = [];
     try {
       for (const file of Array.from(files)) {
         const ext = file.name.split(".").pop()?.toLowerCase() || "";
@@ -202,13 +203,19 @@ function DocumentDropZone({ patientId, onUpload }: { patientId: string; onUpload
           body: formData,
         });
 
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          console.error("Error al subir archivo:", errData.error || res.statusText);
+        const errData = await res.json().catch(() => ({}));
+        if (!res.ok || errData?.success === false) {
+          const msg = `${file.name}: ${errData?.error || res.statusText || `HTTP ${res.status}`}`;
+          console.error("Error al subir archivo:", msg);
+          errors.push(msg);
         }
       }
-    } catch (err) {
+      if (errors.length > 0) {
+        alert(`No se pudieron subir algunos archivos:\n${errors.join("\n")}`);
+      }
+    } catch (err: any) {
       console.error("Error subiendo documentos:", err);
+      alert(`Error subiendo documentos: ${err?.message || "Error desconocido"}`);
     } finally {
       setUploading(false);
       onUpload();

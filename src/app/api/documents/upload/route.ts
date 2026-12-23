@@ -3,6 +3,9 @@ import { supabaseAdmin as supabase } from "@/lib/supabase/server";
 import * as ftp from "basic-ftp";
 import { Readable } from "stream";
 
+export const runtime = "nodejs";
+export const maxDuration = 30;
+
 export async function POST(req: Request) {
   const client = new ftp.Client(15000);
   try {
@@ -90,8 +93,15 @@ export async function POST(req: Request) {
       .select("id")
       .single();
 
-    if (dbErr) {
+    if (dbErr || !newDoc?.id) {
       console.error("Error al guardar metadata en Supabase:", dbErr);
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Archivo subido al VPS, pero falló el guardado en base de datos: ${dbErr?.message || "ID no devuelto"}`,
+        },
+        { status: 500 }
+      );
     }
 
     const docId = newDoc?.id;
